@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NCM 批量转 MP3</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:#0f1117;color:#e6eaf2;font:15px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+.wrap{max-width:760px;margin:0 auto;padding:20px 16px 70px}
+h1{font-size:21px;margin:0 0 6px;font-weight:700}
+.sub{color:#8b93a7;font-size:13px;margin:0 0 18px}
+#drop{border:2px dashed #2e3548;border-radius:14px;padding:30px 16px;text-align:center;cursor:pointer;background:#151925}
+#drop:hover{border-color:#3d7bfd;background:#182036}
+.dz{color:#9aa4bb;font-size:14px}
+.dz b{color:#5b9bff}
+#file{display:none}
+.bar{display:flex;gap:9px;flex-wrap:wrap;margin:16px 0 10px}
+button{padding:11px 17px;border:0;border-radius:10px;background:#242a3a;color:#dfe6f3;font-size:14px;font-weight:500}
+button:disabled{opacity:.4}
+button.pri{background:#3d7bfd;color:#fff;font-weight:600}
+#pw{height:7px;background:#1d2230;border-radius:4px;overflow:hidden;display:none;margin:14px 0}
+#pb{height:100%;width:0;background:linear-gradient(90deg,#3d7bfd,#4be08a);transition:width .25s}
+#st{font-size:13px;color:#8b93a7;margin-bottom:10px;min-height:19px}
+#dlbox{margin:6px 0 14px}
+#dlbox a{display:block;text-align:center;padding:14px;background:#1f8f52;color:#fff;border-radius:12px;text-decoration:none;font-weight:600;font-size:15px}
+#dlbox .tip{font-size:12px;color:#8b93a7;text-align:center;margin-top:7px}
+.item{display:flex;align-items:center;gap:9px;padding:11px 13px;background:#171b25;border-radius:10px;margin-bottom:7px;font-size:14px;flex-wrap:wrap}
+.item .nm{flex:1;min-width:130px;word-break:break-all}
+.item .meta{color:#77809a;font-size:12px;white-space:nowrap}
+.item a.dl{padding:7px 14px;font-size:13px;background:#2b3247;border-radius:8px;color:#7fb0ff;text-decoration:none;white-space:nowrap}
+.tag{font-size:12px;padding:2px 8px;border-radius:6px;background:#243044;color:#7fb0ff;white-space:nowrap}
+.tag.done{background:#14331f;color:#4be08a}
+.tag.err{background:#3a1a1a;color:#ff7b7b}
+#log{font:12px/1.75 ui-monospace,Menlo,Consolas,monospace;color:#8b93a7;white-space:pre-wrap;word-break:break-all;background:#0b0d13;border-radius:10px;padding:11px;margin-top:14px;max-height:220px;overflow:auto}
+.ok{color:#4be08a}.er{color:#ff6b6b}.wn{color:#ffc94d}
+</style>
+</head><body>
+<div class="wrap">
+<h1>NCM 批量转 MP3</h1>
+<p class="sub">全在本机浏览器完成,不上传、不联网。转换后点链接保存,文件名就是 .mp3。</p>
+
+<div id="drop">
+  <input id="file" type="file" multiple>
+  <div class="dz">点击选择 <b>.ncm</b> 文件,或拖到这里<br><span style="font-size:12px;color:#6c7488">支持批量,两种头部都能自动识别</span></div>
+</div>
+
+<div class="bar">
+  <button id="go" class="pri" disabled>开始转换</button>
+  <button id="zip" disabled>生成 ZIP 包</button>
+  <button id="clear">清空</button>
+</div>
+<div id="pw"><div id="pb"></div></div>
+<div id="st"></div>
+<div id="dlbox"></div>
+<div id="list"></div>
+<div id="log"></div>
+</div>
+
+<script>
+// NCM 解密核心:纯 JS,与 Python 参考实现逐位一致
+var SBOX=new Uint8Array([99,124,119,123,242,107,111,197,48,1,103,43,254,215,171,118,202,130,201,125,250,89,71,240,173,212,162,175,156,164,114,192,183,253,147,38,54,63,247,204,52,165,229,241,113,216,49,21,4,199,35,195,24,150,5,154,7,18,128,226,235,39,178,117,9,131,44,26,27,110,90,160,82,59,214,179,41,227,47,132,83,209,0,237,32,252,177,91,106,203,190,57,74,76,88,207,208,239,170,251,67,77,51,133,69,249,2,127,80,60,159,168,81,163,64,143,146,157,56,245,188,182,218,33,16,255,243,210,205,12,19,236,95,151,68,23,196,167,126,61,100,93,25,115,96,129,79,220,34,42,144,136,70,238,184,20,222,94,11,219,224,50,58,10,73,6,36,92,194,211,172,98,145,149,228,121,231,200,55,109,141,213,78,169,108,86,244,234,101,122,174,8,186,120,37,46,28,166,180,198,232,221,116,31,75,189,139,138,112,62,181,102,72,3,246,14,97,53,87,185,134,193,29,158,225,248,152,17,105,217,142,148,155,30,135,233,206,85,40,223,140,161,137,13,191,230,66,104,65,153,45,15,176,84,187,22]);
+var INV=new Uint8Array(256);
+for(var i=0;i<256;i++)INV[SBOX[i]]=i;
+function xt(a){return ((a<<1)^((a&0x80)?0x1b:0))&0xff;}
+function mul(a,b){var r=0;while(b){if(b&1)r^=a;a=xt(a);b>>=1;}return r&0xff;}
+function expand(key){
+  var w=new Uint8Array(176);w.set(key);var rc=1;
+  for(var i=16;i<176;i+=4){
+    var t0=w[i-4],t1=w[i-3],t2=w[i-2],t3=w[i-1];
+    if(i%16===0){var tmp=t0;t0=SBOX[t1]^rc;t1=SBOX[t2];t2=SBOX[t3];t3=SBOX[tmp];rc=xt(rc);}
+    w[i]=w[i-16]^t0;w[i+1]=w[i-15]^t1;w[i+2]=w[i-14]^t2;w[i+3]=w[i-13]^t3;
+  }
+  return w;
+}
+function addRK(s,w,r){for(var i=0;i<16;i++)s[i]^=w[r*16+i];}
+function invSub(s){for(var i=0;i<16;i++)s[i]=INV[s[i]];}
+function invShift(s){
+  var t=s[13];s[13]=s[9];s[9]=s[5];s[5]=s[1];s[1]=t;
+  t=s[2];s[2]=s[10];s[10]=t;t=s[6];s[6]=s[14];s[14]=t;
+  t=s[3];s[3]=s[7];s[7]=s[11];s[11]=s[15];s[15]=t;
+}
+function invMix(s){
+  for(var c=0;c<4;c++){var i=c*4,a0=s[i],a1=s[i+1],a2=s[i+2],a3=s[i+3];
+    s[i]=mul(a0,14)^mul(a1,11)^mul(a2,13)^mul(a3,9);
+    s[i+1]=mul(a0,9)^mul(a1,14)^mul(a2,11)^mul(a3,13);
+    s[i+2]=mul(a0,13)^mul(a1,9)^mul(a2,14)^mul(a3,11);
+    s[i+3]=mul(a0,11)^mul(a1,13)^mul(a2,9)^mul(a3,14);}
+}
+function decBlock(w,inp){
+  var s=new Uint8Array(inp);
+  addRK(s,w,10);
+  for(var r=9;r>=1;r--){invShift(s);invSub(s);addRK(s,w,r);invMix(s);}
+  invShift(s);invSub(s);addRK(s,w,0);
+  return s;
+}
+function ecbDec(key,data){
+  var w=expand(key),out=new Uint8Array(data.length);
+  for(var o=0;o+16<=data.length;o+=16)out.set(decBlock(w,data.subarray(o,o+16)),o);
+  return out;
+}
+function unpad(b){
+  if(!b.length)return b;
+  var n=b[b.length-1];
+  return (n>0&&n<=16)?b.subarray(0,b.length-n):b;
+}
+function b64d(s){
+  var T="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  var L=new Uint8Array(256);
+  for(var i=0;i<64;i++)L[T.charCodeAt(i)]=i;
+  var n=s.length;
+  var pad=0;
+  if(n>0&&s.charCodeAt(n-1)===61)pad++;
+  if(n>1&&s.charCodeAt(n-2)===61)pad++;
+  var out=new Uint8Array(((n>>2)*3)-pad);
+  var o=0,acc=0,bits=0;
+  for(var k=0;k<n;k++){
+    var c=s.charCodeAt(k);
+    if(c===61)break;
+    var v=L[c];
+    if(v===0&&c!==65)continue;
+    acc=(acc<<6)|v;bits+=6;
+    if(bits>=8){bits-=8;out[o++]=(acc>>bits)&0xff;}
+  }
+  return out.subarray(0,o);
+}
+function b64e(u8){
+  var T="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  var n=u8.length,full=(n/3)|0,rem=n-full*3;
+  var codes=new Uint8Array(full*4+(rem?4:0));
+  var o=0,i=0;
+  for(;i<full*3;i+=3){
+    var v=(u8[i]<<16)|(u8[i+1]<<8)|u8[i+2];
+    codes[o++]=T.charCodeAt((v>>18)&63);codes[o++]=T.charCodeAt((v>>12)&63);
+    codes[o++]=T.charCodeAt((v>>6)&63);codes[o++]=T.charCodeAt(v&63);
+  }
+  if(rem===1){var a=u8[i]<<16;codes[o++]=T.charCodeAt((a>>18)&63);codes[o++]=T.charCodeAt((a>>12)&63);codes[o++]=61;codes[o++]=61;}
+  else if(rem===2){var b=(u8[i]<<16)|(u8[i+1]<<8);codes[o++]=T.charCodeAt((b>>18)&63);codes[o++]=T.charCodeAt((b>>12)&63);codes[o++]=T.charCodeAt((b>>6)&63);codes[o++]=61;}
+  var str="";
+  for(var k=0;k<o;k+=8192){
+    var end=Math.min(k+8192,o);
+    for(var z=k;z<end;z++)str+=String.fromCharCode(codes[z]);
+  }
+  return str;
+}
+function keybox(key){
+  var kb=new Uint8Array(256);for(var i=0;i<256;i++)kb[i]=i;
+  var c=0,last=0,off=0;
+  for(var i2=0;i2<256;i2++){
+    var swap=kb[i2];
+    c=(swap+last+key[off])&0xff;
+    off++;if(off>=key.length)off=0;
+    kb[i2]=kb[c];kb[c]=swap;last=c;
+  }
+  return kb;
+}
+function xcrypt(data,kb){
+  var ks=new Uint8Array(256);
+  for(var j=0;j<256;j++)ks[j]=kb[(kb[j]+kb[(kb[j]+j)&0xff])&0xff];
+  var out=new Uint8Array(data.length);
+  for(var i=0;i<data.length;i++)out[i]=data[i]^ks[i&0xff];
+  return out;
+}
+function hex2b(h){var o=new Uint8Array(h.length>>1);for(var i=0;i<o.length;i++)o[i]=parseInt(h.substr(i*2,2),16);return o;}
+var CORE=hex2b("687A4852416D736F356B496E62617857");
+var METAK=hex2b("2331346C6A6B5F215C5D2630553C2728");
+function looksAudio(b){
+  if(b.length<4)return false;
+  if(b[0]===0x49&&b[1]===0x44&&b[2]===0x33)return true;
+  if(b[0]===0xff&&(b[1]&0xe0)===0xe0)return true;
+  if(b[0]===0x66&&b[1]===0x4c&&b[2]===0x61&&b[3]===0x43)return true; // fLaC
+  return false;
+}
+function decryptNcm(buf){
+  var d=(buf instanceof Uint8Array)?buf:new Uint8Array(buf);
+  var magic="";
+  for(var i=0;i<8;i++)magic+=String.fromCharCode(d[i]);
+  if(magic!=="CTENFDAM")throw new Error("不是 NCM 文件");
+  var dv=new DataView(d.buffer,d.byteOffset,d.length);
+  var p=10;
+  var kl=dv.getUint32(p,true);p+=4;
+  var keyBlob=d.subarray(p,p+kl);p+=kl;
+  var ml=dv.getUint32(p,true);p+=4;
+  var metaBlob=d.subarray(p,p+ml);p+=ml;
+  p+=4; // crc
+  var xb=new Uint8Array(keyBlob.length);
+  for(var i2=0;i2<keyBlob.length;i2++)xb[i2]=keyBlob[i2]^0x64;
+  var ks_="";
+  for(var q3=17;q3<xb.length;q3++)ks_+=String.fromCharCode(xb[q3]);
+  var raw=b64d(ks_);
+  var key=unpad(ecbDec(CORE,raw)).subarray(17);
+  var kb=keybox(key);
+  var cands=[];
+  [5,1].forEach(function(gap){
+    var q=p+gap;
+    if(q+4>d.length)return;
+    var il=dv.getUint32(q,true);
+    var st=q+4+il;
+    if(st>d.length)return;
+    cands.push({start:st,il:il,gap:gap});
+  });
+  var pick=null;
+  for(var ci=0;ci<cands.length;ci++){
+    var head=cands[ci].start;
+    var probe=xcrypt(d.subarray(head,Math.min(head+16,d.length)),kb);
+    if(looksAudio(probe)){pick=cands[ci];break;}
+  }
+  if(!pick)pick=cands.length?cands[0]:{start:p+9,il:0,gap:5};
+  var audio=d.subarray(pick.start);
+  return {audio:xcrypt(audio,kb),keyLen:key.length,headerEnd:pick.start,layout:pick.gap};
+}
+
+
+var _crcT=null;
+function _crc32(u8){
+  if(!_crcT){_crcT=new Int32Array(256);
+    for(var n=0;n<256;n++){var c=n;for(var k=0;k<8;k++)c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1);_crcT[n]=c;}}
+  var c=0xFFFFFFFF;
+  for(var i=0;i<u8.length;i++)c=_crcT[(c^u8[i])&0xFF]^(c>>>8);
+  return (c^0xFFFFFFFF)>>>0;
+}
+function zipStore(files){
+  var enc=new TextEncoder();
+  var parts=[],central=[],offset=0,i,j;
+  for(i=0;i<files.length;i++){
+    var nb=enc.encode(files[i].name), data=files[i].data;
+    var crc=_crc32(data);
+    var lh=new Uint8Array(30+nb.length), v=new DataView(lh.buffer);
+    v.setUint32(0,0x04034b50,true); v.setUint16(4,20,true); v.setUint16(6,0x0800,true);
+    v.setUint16(8,0,true); v.setUint16(10,0,true); v.setUint16(12,0x21,true);
+    v.setUint32(14,crc,true); v.setUint32(18,data.length,true); v.setUint32(22,data.length,true);
+    v.setUint16(26,nb.length,true); v.setUint16(28,0,true);
+    lh.set(nb,30);
+    parts.push(lh,data);
+    var ch=new Uint8Array(46+nb.length), cv=new DataView(ch.buffer);
+    cv.setUint32(0,0x02014b50,true); cv.setUint16(4,20,true); cv.setUint16(6,20,true);
+    cv.setUint16(8,0x0800,true); cv.setUint16(10,0,true); cv.setUint16(12,0,true); cv.setUint16(14,0x21,true);
+    cv.setUint32(16,crc,true); cv.setUint32(20,data.length,true); cv.setUint32(24,data.length,true);
+    cv.setUint16(28,nb.length,true); cv.setUint16(30,0,true); cv.setUint16(32,0,true);
+    cv.setUint16(34,0,true); cv.setUint16(36,0,true); cv.setUint32(38,0,true);
+    cv.setUint32(42,offset,true);
+    ch.set(nb,46);
+    central.push(ch);
+    offset+=lh.length+data.length;
+  }
+  var cdSize=0; for(j=0;j<central.length;j++)cdSize+=central[j].length;
+  var eocd=new Uint8Array(22), ev=new DataView(eocd.buffer);
+  ev.setUint32(0,0x06054b50,true);
+  ev.setUint16(8,files.length,true); ev.setUint16(10,files.length,true);
+  ev.setUint32(12,cdSize,true); ev.setUint32(16,offset,true);
+  var all=parts.concat(central); all.push(eocd);
+  var total=0; for(j=0;j<all.length;j++)total+=all[j].length;
+  var out=new Uint8Array(total), o=0;
+  for(j=0;j<all.length;j++){out.set(all[j],o);o+=all[j].length;}
+  return out;
+}
+
+</script>
+<script>
+var picked=[], results=[], busy=false;
+function $(id){return document.getElementById(id);}
+function log(t,c){var s=document.createElement("span");if(c)s.className=c;s.textContent=t+"\n";$("log").appendChild(s);$("log").scrollTop=$("log").scrollHeight;}
+function fmt(n){return n<1024?n+" B":(n<1048576?(n/1024).toFixed(1)+" KB":(n/1048576).toFixed(2)+" MB");}
+function stamp(){var d=new Date();function p(n){return (n<10?"0":"")+n;}return d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+"_"+p(d.getHours())+p(d.getMinutes());}
+function mkLink(name,u8,mime,label){
+  var blob=new Blob([u8],{type:mime||"application/octet-stream"});
+  var url=URL.createObjectURL(blob);
+  var a=document.createElement("a");
+  a.href=url;
+  a.setAttribute("download",name);
+  a.setAttribute("rel","noopener");
+  a.textContent=label||("保存 "+name);
+  return a;
+}
+function render(){
+  var box=$("list"); box.innerHTML="";
+  picked.forEach(function(p){
+    var d=document.createElement("div"); d.className="item";
+    var nm=document.createElement("span"); nm.className="nm";
+    nm.textContent=(p.state==="done")?p.outName:p.name;
+    var tag=document.createElement("span");
+    tag.className="tag"+(p.state==="done"?" done":(p.state==="err"?" err":""));
+    tag.textContent=p.state==="done"?"已转":(p.state==="err"?"失败":"待转");
+    d.appendChild(nm);
+    if(p.state==="done"){
+      var m=document.createElement("span"); m.className="meta"; m.textContent=fmt(p.out.length);
+      d.appendChild(m);
+      var a=mkLink(p.outName,p.out,"audio/mp3","保存 MP3");
+      a.className="dl";
+      d.appendChild(a);
+    }else{
+      d.appendChild(tag);
+    }
+    box.appendChild(d);
+  });
+  $("go").disabled=!picked.length||busy;
+  $("zip").disabled=!results.length||busy;
+}
+function addFiles(list){
+  var added=0;
+  for(var i=0;i<list.length;i++){
+    var f=list[i];
+    if(!/\.ncm$/i.test(f.name)){log("跳过(不是 .ncm): "+f.name,"wn");continue;}
+    if(picked.some(function(p){return p.name===f.name&&p.size===f.size;}))continue;
+    picked.push({name:f.name,size:f.size,file:f,state:"wait",outName:f.name.replace(/\.ncm$/i,"")+".mp3"});
+    added++;
+  }
+  $("st").textContent=picked.length?("已选 "+picked.length+" 个文件"):"";
+  if(added)log("已加入 "+added+" 个文件","ok");
+  render();
+}
+$("drop").onclick=function(){$("file").click();};
+$("file").onchange=function(e){addFiles(e.target.files);e.target.value="";};
+["dragenter","dragover"].forEach(function(t){$("drop").addEventListener(t,function(e){e.preventDefault();});});
+$("drop").addEventListener("drop",function(e){e.preventDefault();if(e.dataTransfer&&e.dataTransfer.files)addFiles(e.dataTransfer.files);});
+$("clear").onclick=function(){
+  if(busy)return;
+  picked=[];results=[];
+  $("log").innerHTML="";$("st").textContent="";$("dlbox").innerHTML="";
+  $("pb").style.width="0";$("pw").style.display="none";
+  render();
+};
+$("zip").onclick=function(){
+  try{
+    if(!results.length){log("还没有可打包的结果","wn");return;}
+    var z=zipStore(results);
+    var nm="ncm转mp3_"+stamp()+".zip";
+    var box=$("dlbox"); box.innerHTML="";
+    var a=mkLink(nm,z,"application/zip","保存 ZIP("+results.length+" 首,"+fmt(z.length)+")");
+    box.appendChild(a);
+    var tip=document.createElement("div"); tip.className="tip";
+    tip.textContent="如果点了没反应,长按这个按钮选「保存链接」";
+    box.appendChild(tip);
+    log("ZIP 已生成: "+nm+"  "+fmt(z.length)+"  ("+results.length+" 首)","ok");
+  }catch(err){
+    log("ZIP 生成失败: "+(err&&err.message?err.message:err),"er");
+  }
+};
+$("go").onclick=function(){
+  if(busy||!picked.length)return;
+  busy=true; $("dlbox").innerHTML=""; render();
+  $("pw").style.display="block"; $("pb").style.width="0";
+  results=[];
+  var t0=Date.now(), fail=0, i=0;
+  function step(){
+    if(i>=picked.length){
+      var dt=((Date.now()-t0)/1000).toFixed(1);
+      $("st").textContent="完成:"+(picked.length-fail)+" 成功 / "+fail+" 失败,用时 "+dt+"s"+(results.length?" —— 每首后面有「保存 MP3」":"");
+      log("全部结束:成功 "+(picked.length-fail)+",失败 "+fail+",用时 "+dt+"s",fail?"er":"ok");
+      busy=false; render();
+      return;
+    }
+    var p=picked[i], idx=i+1;
+    $("st").textContent="正在转换 "+idx+"/"+picked.length+": "+p.name;
+    setTimeout(function(){
+      var t1=Date.now();
+      var fr=new FileReader();
+      fr.onload=function(){
+        try{
+          var r=decryptNcm(new Uint8Array(fr.result));
+          p.out=r.audio;
+          p.state="done";
+          results.push({name:p.outName,data:r.audio});
+          log("["+idx+"/"+picked.length+"] "+p.name+" → "+p.outName+"  "+fmt(r.audio.length)+"  布局+"+r.layout+"  "+(Date.now()-t1)+"ms","ok");
+        }catch(e){
+          p.state="err"; fail++;
+          log("["+idx+"/"+picked.length+"] "+p.name+" 失败: "+(e&&e.message?e.message:e),"er");
+        }
+        $("pb").style.width=Math.round(idx/picked.length*100)+"%";
+        render(); i++; step();
+      };
+      fr.onerror=function(){
+        p.state="err"; fail++;
+        log("["+idx+"/"+picked.length+"] "+p.name+" 读取失败","er");
+        render(); i++; step();
+      };
+      fr.readAsArrayBuffer(p.file);
+    },16);
+  }
+  step();
+};
+</script>
+</body></html>
