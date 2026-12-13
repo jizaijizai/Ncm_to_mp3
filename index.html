@@ -170,6 +170,16 @@ function looksAudio(b){
   if(b[0]===0x66&&b[1]===0x4c&&b[2]===0x61&&b[3]===0x43)return true; // fLaC
   return false;
 }
+function detectFmt(b){
+  if(!b||b.length<4)return "bin";
+  if(b[0]===0x66&&b[1]===0x4c&&b[2]===0x61&&b[3]===0x43)return "flac";
+  if(b[0]===0x4f&&b[1]===0x67&&b[2]===0x67&&b[3]===0x53)return "ogg";
+  if(b[0]===0x52&&b[1]===0x49&&b[2]===0x46&&b[3]===0x46)return "wav";
+  if(b[0]===0x49&&b[1]===0x44&&b[2]===0x33)return "mp3";
+  if(b[0]===0xff&&(b[1]&0xe0)===0xe0)return "mp3";
+  return "bin";
+}
+
 function decryptNcm(buf){
   var d=(buf instanceof Uint8Array)?buf:new Uint8Array(buf);
   var magic="";
@@ -178,37 +188,85 @@ function decryptNcm(buf){
   var dv=new DataView(d.buffer,d.byteOffset,d.length);
   var p=10;
   var kl=dv.getUint32(p,true);p+=4;
+  if(kl<=0||14+kl>d.length)throw new Error("key 段长度异常");
   var keyBlob=d.subarray(p,p+kl);p+=kl;
   var ml=dv.getUint32(p,true);p+=4;
-  var metaBlob=d.subarray(p,p+ml);p+=ml;
-  p+=4; // crc
+  if(ml<0||p+ml+4>d.length)throw new Error("meta 段长度异常");
+  p+=ml;
+  p+=4;
+
   var xb=new Uint8Array(keyBlob.length);
   for(var i2=0;i2<keyBlob.length;i2++)xb[i2]=keyBlob[i2]^0x64;
-  var ks_="";
-  for(var q3=17;q3<xb.length;q3++)ks_+=String.fromCharCode(xb[q3]);
-  var raw=b64d(ks_);
-  var key=unpad(ecbDec(CORE,raw)).subarray(17);
-  var kb=keybox(key);
-  var cands=[];
+
+  /* 两套密钥派生：
+     新格式 = XOR 后直接 AES 解密
+     老格式 = XOR 后 [17:] 先 base64 再 AES 解密 */
+  var keys=[];
+  try{
+    var k1=unpad(ecbDec(CORE,xb));
+    if(k1.length>17)keys.push({k:k1.subarray(17),via:"direct"});
+  }catch(e){}
+  try{
+    var s="";
+    for(var q=17;q<xb.length;q++)s+=String.fromCharCode(xb[q]);
+    var r2=b64d(s);
+    if(r2.length>=16){
+      var k2=unpad(ecbDec(CORE,r2));
+      if(k2.length>17)keys.push({k:k2.subarray(17),via:"base64"});
+    }
+  }catch(e){}
+  if(!keys.length)throw new Error("密钥派生失败");
+
+  var starts=[];
   [5,1].forEach(function(gap){
     var q=p+gap;
     if(q+4>d.length)return;
     var il=dv.getUint32(q,true);
     var st=q+4+il;
-    if(st>d.length)return;
-    cands.push({start:st,il:il,gap:gap});
+    if(st<d.length)starts.push({start:st,il:il,gap:gap});
   });
-  var pick=null;
-  for(var ci=0;ci<cands.length;ci++){
-    var head=cands[ci].start;
-    var probe=xcrypt(d.subarray(head,Math.min(head+16,d.length)),kb);
-    if(looksAudio(probe)){pick=cands[ci];break;}
-  }
-  if(!pick)pick=cands.length?cands[0]:{start:p+9,il:0,gap:5};
-  var audio=d.subarray(pick.start);
-  return {audio:xcrypt(audio,kb),keyLen:key.length,headerEnd:pick.start,layout:pick.gap};
-}
+  if(!starts.length)throw new Error("音频段定位失败");
 
+  for(var ki=0;ki<keys.length;ki++){
+    var key=keys[ki].k;
+    var kb=keybox(key);
+    for(var oi=0;oi<2;oi++){
+      var off=oi; /* 0 或 1：旧样本 0，新格式 1 */
+      for(var si=0;si<starts.length;si++){
+        var st2=starts[si].start;
+        var probe=new Uint8Array(16);
+        for(var bi=0;bi<16&&st2+bi<d.length;bi++)probe[bi]=d[st2+bi]^kb[(kb[bi]+kb[(kb[bi]+bi)&0xff])&0xff];
+        var head=probe;
+        if(off===1){
+          for(var bi2=0;bi2<16&&st2+bi2<d.length;bi2++){
+            var idx=(bi2+1)&0xff;
+            head[bi2]=d[st2+bi2]^kb[(kb[idx]+kb[(kb[idx]+idx)&0xff])&0xff];
+          }
+        }
+        if(looksAudio(head)){
+          var audio=d.subarray(st2);
+          var out=new Uint8Array(audio.length);
+          for(var ai=0;ai<audio.length;ai++){
+            var k2i=off?((ai+1)&0xff):(ai&0xff);
+            out[ai]=audio[ai]^kb[(kb[k2i]+kb[(kb[k2i]+k2i)&0xff])&0xff];
+          }
+          return {audio:out,keyLen:key.length,headerEnd:st2,layout:starts[si].gap,via:keys[ki].via,shift:off,format:detectFmt(out),verified:true};
+        }
+      }
+    }
+  }
+  /* 探测全失败：退回 base64 派生 + 偏移 0（历史行为），保证非标准样本也能出数据 */
+  var fb=null;
+  for(var fi=0;fi<keys.length;fi++) if(keys[fi].via==="base64"){fb=keys[fi];break;}
+  if(!fb)fb=keys[0];
+  var kb2=keybox(fb.k), st3=starts[0].start;
+  var au=d.subarray(st3), ou=new Uint8Array(au.length);
+  for(var ai2=0;ai2<au.length;ai2++){
+    var m2=ai2&0xff;
+    ou[ai2]=au[ai2]^kb2[(kb2[m2]+kb2[(kb2[m2]+m2)&0xff])&0xff];
+  }
+  return {audio:ou,keyLen:fb.k.length,headerEnd:st3,layout:starts[0].gap,via:fb.via,shift:0,format:detectFmt(ou),verified:false};
+}
 
 var _crcT=null;
 function _crc32(u8){
@@ -261,6 +319,13 @@ function $(id){return document.getElementById(id);}
 function log(t,c){var s=document.createElement("span");if(c)s.className=c;s.textContent=t+"\n";$("log").appendChild(s);$("log").scrollTop=$("log").scrollHeight;}
 function fmt(n){return n<1024?n+" B":(n<1048576?(n/1024).toFixed(1)+" KB":(n/1048576).toFixed(2)+" MB");}
 function stamp(){var d=new Date();function p(n){return (n<10?"0":"")+n;}return d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+"_"+p(d.getHours())+p(d.getMinutes());}
+function mimeOf(f){
+  if(f==="flac")return "audio/flac";
+  if(f==="ogg")return "audio/ogg";
+  if(f==="wav")return "audio/wav";
+  if(f==="mp3")return "audio/mpeg";
+  return "application/octet-stream";
+}
 function mkLink(name,u8,mime,label){
   var blob=new Blob([u8],{type:mime||"application/octet-stream"});
   var url=URL.createObjectURL(blob);
@@ -284,7 +349,7 @@ function render(){
     if(p.state==="done"){
       var m=document.createElement("span"); m.className="meta"; m.textContent=fmt(p.out.length);
       d.appendChild(m);
-      var a=mkLink(p.outName,p.out,"audio/mp3","保存 MP3");
+      var a=mkLink(p.outName,p.out,mimeOf(p.fmt),"保存 "+(p.fmt||"mp3").toUpperCase());
       a.className="dl";
       d.appendChild(a);
     }else{
@@ -301,7 +366,7 @@ function addFiles(list){
     var f=list[i];
     if(!/\.ncm$/i.test(f.name)){log("跳过(不是 .ncm): "+f.name,"wn");continue;}
     if(picked.some(function(p){return p.name===f.name&&p.size===f.size;}))continue;
-    picked.push({name:f.name,size:f.size,file:f,state:"wait",outName:f.name.replace(/\.ncm$/i,"")+".mp3"});
+    var bs=f.name.replace(/\.ncm$/i,"");picked.push({name:f.name,size:f.size,file:f,state:"wait",base:bs,outName:bs+".mp3",fmt:"mp3"});
     added++;
   }
   $("st").textContent=picked.length?("已选 "+picked.length+" 个文件"):"";
@@ -358,6 +423,8 @@ $("go").onclick=function(){
         try{
           var r=decryptNcm(new Uint8Array(fr.result));
           p.out=r.audio;
+          p.fmt=r.format&&r.format!=="bin"?r.format:"mp3";
+          p.outName=(p.base||p.name.replace(/\.ncm$/i,""))+"."+p.fmt;
           p.state="done";
           results.push({name:p.outName,data:r.audio});
           log("["+idx+"/"+picked.length+"] "+p.name+" → "+p.outName+"  "+fmt(r.audio.length)+"  布局+"+r.layout+"  "+(Date.now()-t1)+"ms","ok");
